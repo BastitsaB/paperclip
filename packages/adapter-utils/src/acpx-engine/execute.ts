@@ -1225,6 +1225,8 @@ async function prepareClaudeSkillRuntime(input: {
         `Selected skills: ${selectedNames.join(", ")}`,
         ...skillDescriptions,
         "When a task calls for one of these skills, read its SKILL.md from that root and follow it.",
+        // Neben diesem Bundle liegen ältere; per Wildcard gesucht, traf der erste Treffer meist eine alte Fassung.
+        "Use only this root, even if an earlier turn used another path. Never locate skill files with a wildcard over sibling folders; those hold outdated copies.",
       ].join("\n")
     : "";
 

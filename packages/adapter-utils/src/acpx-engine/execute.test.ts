@@ -1799,6 +1799,19 @@ describe("shared ACPX engine runtime behavior", () => {
     expect(String(meta[0]?.prompt ?? "")).toContain(`Skill root: ${skillsHome}`);
   });
 
+  it("tells Claude to use only the current skill root", async () => {
+    const root = await makeTempRoot();
+    const skill = await createSkill(path.join(root, "skills"), "current");
+    const { meta } = await runExecutor({
+      agent: "claude",
+      stateDir: path.join(root, "state"),
+      paperclipRuntimeSkills: [skill],
+      paperclipSkillSync: { desiredSkills: [skill.key] },
+    });
+
+    expect(String(meta[0]?.prompt ?? "")).toContain("Use only this root, even if an earlier turn used another path.");
+  });
+
   it.skipIf(process.platform === "win32")("revokes removed ACPX Codex skills and skips symlinked descendants", async () => {
     const root = await makeTempRoot();
     const skillRoot = path.join(root, "skills");
