@@ -1,5 +1,5 @@
 {
-  "commandDigest": "sha256:d490dacdab02051d24c84aae49ac6fb12b8226cf8a47b014ec53f3d3a8410a94",
+  "commandDigest": "sha256:51f5b06d43a4a92d1ac5fad5a462ebc70e7944a3b2a490ca587aca378f632ff6",
   "declaration": {
     "schema": "paperclip.acpx_profile_declaration.v1",
     "agent": "copilot",
@@ -63,7 +63,7 @@
     "runtimeRequestBridgeSourceSha256": "538027aae6e7dcbd6bcad044b1c5996c1d8d4702966524e8189129960cf858fc",
     "runtimeRequestFacadeSourceSha256": "d0ed28e0c5ddad34db8f437e704c8a755eb0b47f27e08e44185f66d1d2205295",
     "runtimeRequestNotificationSourceSha256": "6196c6175f11c69295dc00fc773201f4fdeca26c500653870253c43b81e65211",
-    "guardedInstallationSourceSha256": "56a177d3e702914818dca4ca50e061f0d25f988bfc4c0582c36ce23c1696d82f",
+    "guardedInstallationSourceSha256": "5a22b3bb62517d3ec86ea3cabed6c894c17dd753dc5795d1698d81cf90d37033",
     "nativeExecutionSourceSha256": "fc7c6568feb0d8d709e9baa51839420c9b90336b4865a9b8405aba06e4d1e9c4",
     "profileCompatibilitySourceSha256": "a3c6e361726e6cf12174c7d89d0c9ad128a8c7b719297deae383f21345469145",
     "installationSourceSha256": "a1c7c6f103b898216973e77ffbac0ef7572e250aa574d1a4065270e9dfa0dc2d",
