@@ -53,7 +53,7 @@ export const QUALIFIED_ACPX_PROFILE_DATA = {
     "agentServerVersion": "1.0.88",
     "agentRuntimePackage": null,
     "agentRuntimeVersion": null,
-    "commandDigest": "sha256:d490dacdab02051d24c84aae49ac6fb12b8226cf8a47b014ec53f3d3a8410a94",
+    "commandDigest": "sha256:51f5b06d43a4a92d1ac5fad5a462ebc70e7944a3b2a490ca587aca378f632ff6",
     "permissionPolicy": "interactive"
   },
   "claude": {
