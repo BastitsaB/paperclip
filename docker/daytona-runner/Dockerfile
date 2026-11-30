@@ -33,7 +33,7 @@ COPY cli/package.json ./cli/package.json
 # The complete resolved lock (including transitive integrity hashes) is reviewed.
 # Reject registry-time drift BEFORE installing packages or running lifecycle code.
 # Refresh this digest together with source/provider dependency changes.
-ARG PAPERCLIP_RUNNER_LOCK_SHA256=045c0fe679d695e6f2b103e3408f654649ecfd93165bf15cec58ff75130a6b72
+ARG PAPERCLIP_RUNNER_LOCK_SHA256=72c453dad252f37d528cd8987dc14cd674da3440207ad87aa88f3c30620d61c4
 # pnpm 9 subtracts PNPM_WORKERS from available CPUs; it is not a worker count.
 # Subtract all available CPUs to select its minimum (one tarball worker).
 RUN export PNPM_WORKERS="$(node -p 'require("node:os").availableParallelism()')" \
@@ -149,7 +149,7 @@ RUN /bin/sh -lc 'set -eu; \
       command -v "$command_name" >/dev/null || { echo "FATAL: $command_name not on PATH for daytona user" >&2; exit 1; }; \
     done; \
     test "$(codex --version)" = "codex-cli 0.170.0"; \
-    test "$(claude --version)" = "2.1.286 (Claude Code)"; \
+    test "$(claude --version)" = "2.1.328 (Claude Code)"; \
     test "$(opencode --version)" = "1.18.34"; \
     test "$(acpx --version)" = "0.13.1"; \
     test "$(claude-agent-acp --version)" = "0.73.0"; \

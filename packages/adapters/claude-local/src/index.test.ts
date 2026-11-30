@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeLocalReasoningEffortsForModel, DEFAULT_CLAUDE_LOCAL_MODEL, resolveClaudeModel } from "./index.js";
+import { claudeLocalReasoningEffortsForModel, DEFAULT_CLAUDE_LOCAL_MODEL, models, resolveClaudeModel } from "./index.js";
 import { minimumClaudeCliVersionForModel } from "./server/cli-capabilities.js";
 
 describe("Claude model defaults", () => {
@@ -25,6 +25,24 @@ describe("Claude model defaults", () => {
     expect(claudeLocalReasoningEffortsForModel("claude-sonnet-4-5")).toEqual(["low", "medium", "high"]);
     expect(claudeLocalReasoningEffortsForModel("claude-haiku-4-5")).toEqual([]);
     expect(claudeLocalReasoningEffortsForModel("custom-model")).toEqual(["low", "medium", "high"]);
+  });
+
+  it.each([
+    ["claude-fable-5-2", "2.1.321"],
+    ["claude-fable-5-2[1m]", "2.1.321"],
+    ["global.anthropic.claude-fable-5-2", "2.1.321"],
+    ["claude-haiku-5-5", "2.1.293"],
+    ["us.anthropic.claude-haiku-5-5", "2.1.293"],
+  ])("requires its CLI floor and offers all efforts for %s", (model, floor) => {
+    expect(minimumClaudeCliVersionForModel(model)).toBe(floor);
+    expect(claudeLocalReasoningEffortsForModel(model)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  });
+
+  it("lists the 5.5 and 5.2 releases first and keeps their predecessors selectable", () => {
+    const ids = models.map((model) => model.id);
+    expect(ids[0]).toBe("claude-fable-5-2");
+    expect(ids.indexOf("claude-haiku-5-5")).toBeLessThan(ids.indexOf("claude-haiku-4-5"));
+    expect(ids).toContain("claude-fable-5-1");
   });
 
   it.each([undefined, null, "", "  "])("uses Opus 5.5 for an unset model (%j)", (model) => {
