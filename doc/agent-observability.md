@@ -13,7 +13,7 @@ This is separate from Paperclip's first-party Telemetry and its content-free
 
 ## Capture and supported runtimes
 
-The qualified versions are Codex 0.160.0 and Claude Code through ACP bridge
+The qualified versions are Codex 0.170.0 and Claude Code through ACP bridge
 0.73.0 with Agent SDK 0.3.286. Both logs and traces use HTTP/protobuf. Prompts,
 assistant responses and tool content default on. Additional tool details are a
 Claude Code control; Codex has no equivalent switch. Codex requests up to 64 KiB
