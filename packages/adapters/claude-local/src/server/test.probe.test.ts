@@ -641,6 +641,8 @@ describe("claude CLI local hello probe hardening", () => {
 
   it.each([
     ["claude-fable-5-1", "2.1.251"],
+    ["claude-fable-5-2", "2.1.321"],
+    ["claude-haiku-5-5", "2.1.293"],
     ["claude-opus-5-5", "2.1.280"],
     ["claude-sonnet-5-5", "2.1.284"],
   ])("warns without executing %s when runtime PATH selects a different executable", async (model, minimumVersion) => {
