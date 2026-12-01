@@ -50,6 +50,7 @@ import {
   type AiConnectionAttribution,
   type AiConnectionBinding,
 } from "@paperclipai/shared";
+import { COMPOSIO_EXECUTE_TOOL, choiceAllowsInstalledComposio, installedComposioInstruction, isComposioServer } from "./installed-composio.js";
 import { instanceSettingsService } from "./instance-settings.js";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import type { RuntimeToolsTokenClaims } from "../runtime-tools-token.js";
@@ -336,6 +337,25 @@ export function connectionIntentService(db: Db) {
     return activeOrganization.length === 1 ? usable(activeOrganization[0]!.connection) : null;
   }
 
+  // The one self-added Composio server this agent may execute through. Several
+  // would bypass identity precedence, so that case stays with the provider question.
+  async function installedComposioConnection(
+    input: { companyId: string; agentId: string; responsibleUserId: string },
+    inventory: Awaited<ReturnType<typeof connectionInventory>>,
+  ) {
+    const hosted = inventory.connections.filter((connection) =>
+      sourceSlugForConnection(connection, inventory.applicationsById) === `connection:${connection.id}`
+      && connection.status !== "archived" && isComposioServer(connection));
+    if (!hosted.length) return null;
+    const effective = await access.getEffectiveToolAssignmentsForAgent(input.companyId, input.agentId);
+    const executable = hosted.filter((connection) => effective.allowedTools.some((tool) =>
+      tool.connectionId === connection.id && tool.toolName === COMPOSIO_EXECUTE_TOOL));
+    const ready = (await Promise.all(executable.map((connection) =>
+      usableConnectionForAgent({ ...input, serviceSlug: `connection:${connection.id}`, inventory }))))
+      .filter((connection) => connection !== null && connection !== undefined);
+    return ready.length === 1 ? ready[0]! : null;
+  }
+
   async function administrativeDenial(companyId: string, agentId: string, serviceSlug: string, inventory: Awaited<ReturnType<typeof connectionInventory>>) {
     const effective = await access.getEffectiveToolAssignmentsForAgent(companyId, agentId);
     const installed = effective.installedConnections.filter((connection) => sourceSlugForConnection(connection, inventory.applicationsById) === serviceSlug);
@@ -579,6 +599,28 @@ export function connectionIntentService(db: Db) {
     if (alternatives.length && !namedTarget) {
       return discoverySuggestions([...ranked(), ...alternatives]);
     }
+    // A Composio route that looks unconnected may already be installed as the
+    // person's own MCP server. A recorded decline or other choice still wins.
+    const composio = alternatives.find((item) => item.aggregator?.provider === "composio");
+    if (composio?.aggregator?.readiness === "requires_provider_setup" && !options.retryProviderChoice
+      && (!explicit || explicit.provider === "composio")
+      && !alternatives.some((item) => item.aggregator?.readiness === "requires_app_verification")) {
+      const latestRow = previous[0];
+      const answer = latestRow
+        ? selectedProvider(latestRow, aggregatorProviderQuestion(targetService, targetName, alternatives))
+        : null;
+      const installed = choiceAllowsInstalledComposio(latestRow, answer, composio.service)
+        ? await installedComposioConnection({ companyId: run.companyId, agentId: agent.id, responsibleUserId: run.responsibleUserId! }, inventory)
+        : null;
+      if (installed) {
+        return { version: 1, query, instruction: installedComposioInstruction(installed.name, targetName), results: [{
+          service: `connection:${installed.id}`, name: installed.name, description: null, logoUrl: null,
+          methods: [{ key: "configured", label: "Use configured connection", auth: "api_key" }],
+          source: "configured", state: "ready", reason: "Connection is installed and usable by this agent",
+          connectionId: installed.id,
+        }] };
+      }
+    }
     if (explicit && explicitConsent) {
       const selected = alternatives.find(item => item.aggregator?.provider === explicit.provider);
       if (!selected) return { version: 1, query, results: [], instruction: "The explicitly requested external provider is unavailable or its app support could not be verified. Explain the limitation. Do not switch providers automatically." };
@@ -705,6 +747,21 @@ export function connectionIntentService(db: Db) {
     const claims = { sub: context.agent.id, company_id: context.run.companyId, run_id: context.run.id, responsible_user_id: context.run.responsibleUserId! };
     const route = parseAggregatorRoute(serviceSlug);
     let upstreamService: { slug: string; name: string; selectionInteractionId?: string } | undefined;
+    // Never create a setup card for an app the installed Composio server serves.
+    const composioTarget = options.targetService
+      ? (serviceSlug === "composio" ? options.targetService : undefined)
+      : (route?.provider === "composio" ? route.targetService : undefined);
+    if (composioTarget && !options.purpose && !options.connectionId && !options.toolNames) {
+      const found = await search(claims, composioTarget);
+      const installed = await installedComposioConnection(
+        { companyId: context.run.companyId, agentId: context.agent.id, responsibleUserId: context.run.responsibleUserId! },
+        await connectionInventory(context.run.companyId),
+      );
+      if (installed && found.results.length === 1 && found.results[0]!.connectionId === installed.id) {
+        return { version: 1, service: `connection:${installed.id}`, state: "ready", connectionId: installed.id,
+          interactionId: null, instruction: found.instruction ?? installedComposioInstruction(installed.name, composioTarget) };
+      }
+    }
     if (options.targetService) {
       if (route || options.purpose || !isRemoteMcpConnectorId(serviceSlug)) throw unprocessable("An explicit target app requires a direct external-provider request");
       const found = await search(claims, `${options.targetService} through ${serviceSlug}`);
