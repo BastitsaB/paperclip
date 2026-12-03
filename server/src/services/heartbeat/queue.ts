@@ -588,6 +588,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           isNull(issues.assigneeUserId),
           isNull(issues.hiddenAt),
           inArray(issues.status, [...TIMER_ACTIONABLE_ISSUE_STATUSES]),
+          // Ein künftiger Monitor weckt den Agenten selbst (tickDueIssueMonitors);
+          // der Timer würde vorher nur einen Lauf ohne neue Lage erzeugen.
+          or(
+            ne(issues.status, "in_progress"),
+            isNull(issues.monitorNextCheckAt),
+            lte(issues.monitorNextCheckAt, new Date()),
+          ),
           isNull(issues.conversationAgentId),
           nonIdleSlackIssueCondition(),
         ),

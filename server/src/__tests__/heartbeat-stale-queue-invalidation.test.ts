@@ -1047,6 +1047,42 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     expect(countExecuteCallsForRun(run!.id)).toBe(1);
   });
 
+  it.each([
+    { name: "only in_progress work waiting for a future monitor", work: [["in_progress", 1]], wakes: false },
+    { name: "in_progress work with a due monitor", work: [["in_progress", -1]], wakes: true },
+    { name: "in_progress work without a monitor", work: [["in_progress", null]], wakes: true },
+    { name: "todo work with a future monitor", work: [["todo", 1]], wakes: true },
+    { name: "waiting work plus todo work", work: [["in_progress", 1], ["todo", null]], wakes: true },
+    { name: "waiting work plus active work", work: [["in_progress", 1], ["in_progress", null]], wakes: true },
+  ] as const)("generic timer wake with $name: wakes=$wakes", async ({ work, wakes }) => {
+    const { companyId, agentId } = await seedCompanyAndAgent({
+      heartbeatConfig: { enabled: true, skipTimerWhenNoActionableWork: true },
+    });
+    await db.insert(issues).values(work.map(([status, monitorHours]) => ({
+      id: randomUUID(),
+      companyId,
+      title: "Assigned work",
+      status,
+      priority: "high",
+      assigneeAgentId: agentId,
+      monitorNextCheckAt: monitorHours === null ? null : new Date(Date.now() + monitorHours * 3_600_000),
+    })));
+
+    const run = await heartbeat.wakeup(agentId, { source: "timer", triggerDetail: "schedule" });
+
+    expect(run !== null).toBe(wakes);
+    if (run) {
+      await waitForCondition(async () => countExecuteCallsForRun(run.id) > 0);
+    } else {
+      const [wakeup] = await db
+        .select({ reason: agentWakeupRequests.reason })
+        .from(agentWakeupRequests)
+        .where(eq(agentWakeupRequests.agentId, agentId));
+      expect(wakeup?.reason).toBe("heartbeat.timer.no_actionable_work");
+      expect(mockAdapterExecute).not.toHaveBeenCalled();
+    }
+  });
+
   it("allows legacy generic timer wakes by default when no skip policy is set", async () => {
     const { agentId } = await seedCompanyAndAgent({
       heartbeatConfig: {
