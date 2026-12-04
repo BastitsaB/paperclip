@@ -230,6 +230,11 @@ export const EXECUTION_PATH_HEARTBEAT_RUN_STATUSES = [
 ] as const;
 
 const TIMER_ACTIONABLE_ISSUE_STATUSES = ["todo", "in_progress"] as const;
+// Ein fälliger Monitor gehört zuerst tickDueIssueMonitors, das im selben Tick
+// nach den Timern läuft. Erst wenn er so lange liegen bleibt wie ein verwaister
+// Monitor-Claim (5 Min., scheduling.ts), springt der Timer als Rückfall ein.
+// Ohne Frist erzeugt ein im selben Tick fälliger Timer einen zweiten Lauf.
+const TIMER_MONITOR_FALLBACK_GRACE_MS = 5 * 60 * 1000;
 
 export class ChatControlRecoveryUnresolvedError extends Error {
   constructor() {
@@ -588,12 +593,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           isNull(issues.assigneeUserId),
           isNull(issues.hiddenAt),
           inArray(issues.status, [...TIMER_ACTIONABLE_ISSUE_STATUSES]),
-          // Ein künftiger Monitor weckt den Agenten selbst (tickDueIssueMonitors);
+          // Ein wartender Monitor weckt den Agenten selbst (tickDueIssueMonitors);
           // der Timer würde vorher nur einen Lauf ohne neue Lage erzeugen.
           or(
             ne(issues.status, "in_progress"),
             isNull(issues.monitorNextCheckAt),
-            lte(issues.monitorNextCheckAt, new Date()),
+            lte(
+              issues.monitorNextCheckAt,
+              new Date(Date.now() - TIMER_MONITOR_FALLBACK_GRACE_MS),
+            ),
           ),
           isNull(issues.conversationAgentId),
           nonIdleSlackIssueCondition(),
@@ -2721,7 +2729,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     ) {
       await writeSkippedHeartbeatRequest("heartbeat.timer.no_actionable_work", {
         reason:
-          "No assigned todo or in_progress issue requires this agent before timer adapter invocation.",
+          "No assigned todo or in_progress issue requires this agent before timer adapter invocation; issues waiting on an issue monitor are woken by the monitor.",
       });
       await markTimerHeartbeatChecked(agentId, source);
       return null;
