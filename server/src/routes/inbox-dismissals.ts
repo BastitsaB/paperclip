@@ -3,15 +3,24 @@ import { z } from "zod";
 import type { Db } from "@paperclipai/db";
 import { validate } from "../middleware/validate.js";
 import { assertCompanyAccess, getActorInfo } from "./authz.js";
-import { inboxDismissalService, logActivity } from "../services/index.js";
+import { approvalService, inboxDismissalService, logActivity } from "../services/index.js";
 
 const ITEM_KEY_RE = /^(approval|join|run|attention):.+$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Never "pending": nobody can hide an open decision from another user.
+const DECIDED_STATUSES = new Set(["approved", "rejected", "revision_requested"]);
 
 const inboxDismissalSchema = z.object({
   itemKey: z.string().trim().min(1).regex(ITEM_KEY_RE, "Unsupported inbox item key"),
   kind: z.enum(["dismiss", "snooze"]).default("dismiss"),
   snoozedUntil: z.string().trim().optional(),
+  // Dismiss on behalf of whoever decided the approval. Integrations use their own
+  // board key, so without this their cleanup only touches their own inbox.
+  forDecider: z.boolean().optional(),
 }).superRefine((value, ctx) => {
+  if (value.forDecider && (value.kind !== "dismiss" || !value.itemKey.startsWith("approval:"))) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["forDecider"], message: "forDecider only applies to approval dismissals" });
+  }
   if (value.kind === "dismiss") {
     if (value.snoozedUntil != null) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["snoozedUntil"], message: "Dismissals must not include snoozedUntil" });
@@ -48,6 +57,15 @@ function requireBoardUser(req: Request, res: Response) {
 export function inboxDismissalRoutes(db: Db) {
   const router = Router();
   const svc = inboxDismissalService(db);
+  const approvals = approvalService(db);
+
+  async function deciderOf(companyId: string, itemKey: string) {
+    const approvalId = itemKey.slice("approval:".length);
+    if (!UUID_RE.test(approvalId)) return null;
+    const approval = await approvals.getById(approvalId);
+    if (!approval || approval.companyId !== companyId || !DECIDED_STATUSES.has(approval.status)) return null;
+    return approval.decidedByUserId;
+  }
 
   router.get("/companies/:companyId/inbox-dismissals", async (req, res) => {
     const companyId = req.params.companyId as string;
@@ -65,8 +83,13 @@ export function inboxDismissalRoutes(db: Db) {
     async (req, res) => {
       const companyId = req.params.companyId as string;
       assertCompanyAccess(req, companyId);
-      const userId = requireBoardUser(req, res);
-      if (!userId) return;
+      const actorUserId = requireBoardUser(req, res);
+      if (!actorUserId) return;
+      const userId = req.body.forDecider ? await deciderOf(companyId, req.body.itemKey) : actorUserId;
+      if (!userId) {
+        res.status(422).json({ error: "Approval has no decider" });
+        return;
+      }
 
       const dismissal = req.body.kind === "snooze"
         ? await svc.snooze(companyId, userId, req.body.itemKey, new Date(req.body.snoozedUntil))
