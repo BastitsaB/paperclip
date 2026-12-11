@@ -177,6 +177,49 @@ describeEmbeddedPostgres("inbox dismissals", () => {
     await expect(dismissalsSvc.list(companyId, userId)).resolves.toEqual([]);
   });
 
+  it("dismisses a decided approval for its decider, never a pending one", async () => {
+    const companyId = randomUUID();
+    const decidedId = randomUUID();
+    const pendingId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Paperclip", issuePrefix: "PAP" });
+    await db.insert(approvals).values([
+      { id: decidedId, companyId, type: "request_board_approval", status: "revision_requested", payload: {}, decidedByUserId: "owner" },
+      { id: pendingId, companyId, type: "request_board_approval", status: "pending", payload: {} },
+    ]);
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.actor = { type: "board", source: "local_implicit", userId: "integration", companyIds: [companyId], isInstanceAdmin: false };
+      next();
+    });
+    app.use("/api", inboxDismissalRoutes(db));
+    app.use(errorHandler);
+    const url = `/api/companies/${companyId}/inbox-dismissals`;
+
+    await request(app).post(url).send({ itemKey: `approval:${decidedId}`, forDecider: true }).expect(201);
+    await request(app).post(url).send({ itemKey: `approval:${pendingId}`, forDecider: true }).expect(422);
+    await request(app).post(url).send({ itemKey: "approval:not-a-uuid", forDecider: true }).expect(422);
+    await request(app).post(url).send({ itemKey: "run:abc", forDecider: true }).expect(400);
+    await request(app).post(url)
+      .send({ itemKey: `approval:${decidedId}`, forDecider: true, kind: "snooze", snoozedUntil: "2099-01-01T00:00:00.000Z" })
+      .expect(400);
+
+    // Another company's approval and a decision without a user stay untouched.
+    const otherCompanyId = randomUUID();
+    const foreignId = randomUUID();
+    const anonymousId = randomUUID();
+    await db.insert(companies).values({ id: otherCompanyId, name: "Other", issuePrefix: "OTH" });
+    await db.insert(approvals).values([
+      { id: foreignId, companyId: otherCompanyId, type: "request_board_approval", status: "approved", payload: {}, decidedByUserId: "owner" },
+      { id: anonymousId, companyId, type: "request_board_approval", status: "approved", payload: {} },
+    ]);
+    await request(app).post(url).send({ itemKey: `approval:${foreignId}`, forDecider: true }).expect(422);
+    await request(app).post(url).send({ itemKey: `approval:${anonymousId}`, forDecider: true }).expect(422);
+
+    await expect(dismissalsSvc.list(companyId, "owner")).resolves.toMatchObject([{ itemKey: `approval:${decidedId}` }]);
+    await expect(dismissalsSvc.list(companyId, "integration")).resolves.toEqual([]);
+  });
+
   it("honors dismissal timestamps and resurfaces approvals with newer activity", async () => {
     const companyId = randomUUID();
     const userId = "board-user";

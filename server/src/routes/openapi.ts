@@ -6840,10 +6840,11 @@ registry.registerPath({
           ),
         kind: z.enum(["dismiss", "snooze"]).optional(),
         snoozedUntil: z.string().datetime().optional(),
+        forDecider: z.boolean().optional(),
       }),
     ),
   },
-  responses: { 201: r.ok(), 400: r.badRequest, 401: r.unauthorized },
+  responses: { 201: r.ok(), 400: r.badRequest, 401: r.unauthorized, 422: r.unprocessable },
 });
 
 registry.registerPath({
