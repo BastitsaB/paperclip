@@ -1047,6 +1047,133 @@ describeEmbeddedPostgres("heartbeat stale queued-run invalidation", () => {
     expect(countExecuteCallsForRun(run!.id)).toBe(1);
   });
 
+  it.each([
+    { name: "only in_progress work waiting for a future monitor", work: [["in_progress", 1]], wakes: false },
+    { name: "in_progress work with a monitor due just now", work: [["in_progress", -1 / 60]], wakes: false },
+    { name: "in_progress work with a monitor overdue past the fallback grace", work: [["in_progress", -1]], wakes: true },
+    { name: "in_progress work without a monitor", work: [["in_progress", null]], wakes: true },
+    { name: "todo work with a future monitor", work: [["todo", 1]], wakes: true },
+    { name: "waiting work plus todo work", work: [["in_progress", 1], ["todo", null]], wakes: true },
+    { name: "waiting work plus active work", work: [["in_progress", 1], ["in_progress", null]], wakes: true },
+  ] as const)("generic timer wake with $name: wakes=$wakes", async ({ work, wakes }) => {
+    const { companyId, agentId } = await seedCompanyAndAgent({
+      heartbeatConfig: { enabled: true, skipTimerWhenNoActionableWork: true },
+    });
+    await db.insert(issues).values(work.map(([status, monitorHours]) => ({
+      id: randomUUID(),
+      companyId,
+      title: "Assigned work",
+      status,
+      priority: "high",
+      assigneeAgentId: agentId,
+      monitorNextCheckAt: monitorHours === null ? null : new Date(Date.now() + monitorHours * 3_600_000),
+    })));
+
+    const run = await heartbeat.wakeup(agentId, { source: "timer", triggerDetail: "schedule" });
+
+    expect(run !== null).toBe(wakes);
+    if (run) {
+      await waitForCondition(async () => countExecuteCallsForRun(run.id) > 0);
+    } else {
+      const [wakeup] = await db
+        .select({ reason: agentWakeupRequests.reason })
+        .from(agentWakeupRequests)
+        .where(eq(agentWakeupRequests.agentId, agentId));
+      expect(wakeup?.reason).toBe("heartbeat.timer.no_actionable_work");
+      expect(mockAdapterExecute).not.toHaveBeenCalled();
+    }
+  });
+
+  describe("timer ticks for issues waiting on a monitor", () => {
+    async function seedMonitorWait(monitorInMs: number) {
+      const seeded = await seedCompanyAndAgent({
+        heartbeatConfig: { enabled: true, intervalSec: 60, skipTimerWhenNoActionableWork: true },
+      });
+      const now = new Date();
+      await db.update(agents).set({ lastHeartbeatAt: new Date(now.getTime() - 120_000) })
+        .where(eq(agents.id, seeded.agentId));
+      const [issue] = await db.insert(issues).values({
+        companyId: seeded.companyId,
+        title: "Waiting for a deploy",
+        status: "in_progress",
+        priority: "high",
+        assigneeAgentId: seeded.agentId,
+        monitorNextCheckAt: new Date(now.getTime() + monitorInMs),
+      }).returning();
+      return { ...seeded, issueId: issue!.id, now };
+    }
+
+    const runsFor = (agentId: string) => db
+      .select({ id: heartbeatRuns.id, status: heartbeatRuns.status, contextSnapshot: heartbeatRuns.contextSnapshot })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.agentId, agentId));
+    const wakeReasonsFor = (agentId: string) => db
+      .select({ reason: agentWakeupRequests.reason, status: agentWakeupRequests.status })
+      .from(agentWakeupRequests)
+      .where(eq(agentWakeupRequests.agentId, agentId));
+
+    it("wakes nobody before the monitor is due", async () => {
+      const { agentId, issueId, now } = await seedMonitorWait(5 * 60_000);
+
+      const tick = await heartbeat.tickTimers(now);
+
+      expect(tick.enqueued).toBe(0);
+      expect(await runsFor(agentId)).toHaveLength(0);
+      expect(await wakeReasonsFor(agentId)).toEqual([
+        { reason: "heartbeat.timer.no_actionable_work", status: "skipped" },
+      ]);
+      const [issue] = await db.select({ monitorNextCheckAt: issues.monitorNextCheckAt })
+        .from(issues).where(eq(issues.id, issueId));
+      expect(issue?.monitorNextCheckAt).not.toBeNull();
+      expect(mockAdapterExecute).not.toHaveBeenCalled();
+    });
+
+    it("wakes the agent exactly once for the issue once the monitor is due", async () => {
+      // The actionable-work check reads the wall clock, so the monitor is seeded as just due.
+      const { agentId, issueId, now } = await seedMonitorWait(-60_000);
+
+      // Timer interval and monitor fall due in the same tick: only the monitor may start a run.
+      const tick = await heartbeat.tickTimers(now);
+
+      expect(tick.enqueued).toBe(1);
+      const runs = await runsFor(agentId);
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.contextSnapshot).toMatchObject({ issueId, wakeReason: "issue_monitor_due" });
+      expect((await wakeReasonsFor(agentId)).map((row) => row.reason).sort()).toEqual([
+        "heartbeat.timer.no_actionable_work",
+        "issue_monitor_due",
+      ]);
+      await waitForCondition(async () => countExecuteCallsForRun(runs[0]!.id) > 0);
+    });
+
+    it("adds no timer run and starts nothing in parallel while the issue run is still running", async () => {
+      const { companyId, agentId, issueId, now } = await seedMonitorWait(-60_000);
+      const [running] = await db.insert(heartbeatRuns).values({
+        companyId,
+        agentId,
+        invocationSource: "assignment",
+        status: "running",
+        startedAt: now,
+        contextSnapshot: { issueId, taskKey: issueId },
+      }).returning();
+      await db.update(issues).set({ executionRunId: running!.id }).where(eq(issues.id, issueId));
+
+      await heartbeat.tickTimers(now);
+
+      // The monitor leaves exactly one follow-up behind the running run; the timer adds nothing.
+      const active = (await runsFor(agentId)).filter((run) =>
+        ["queued", "running", "scheduled_retry"].includes(run.status));
+      expect(active.map((run) => run.status).sort()).toEqual(["queued", "running"]);
+      expect(active.find((run) => run.status === "queued")?.contextSnapshot)
+        .toMatchObject({ issueId, wakeReason: "issue_monitor_due" });
+      expect((await wakeReasonsFor(agentId)).filter((row) => row.status !== "skipped"))
+        .toEqual([{ reason: "issue_monitor_due", status: "queued" }]);
+      expect(mockAdapterExecute).not.toHaveBeenCalled();
+      await db.update(heartbeatRuns).set({ status: "cancelled", finishedAt: new Date() })
+        .where(eq(heartbeatRuns.id, running!.id));
+    });
+  });
+
   it("allows legacy generic timer wakes by default when no skip policy is set", async () => {
     const { agentId } = await seedCompanyAndAgent({
       heartbeatConfig: {
