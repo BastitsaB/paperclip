@@ -8487,6 +8487,56 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     expect((await heartbeat.getRun(next!.id))?.status).not.toBe("running");
   });
 
+  // Live, saved queues on closed tasks were revisited every sweep forever, and
+  // a guarded interrupt wrote one skipped receipt per sweep. Closed tasks keep
+  // their saved input untouched; open tasks are still revisited.
+  it.each(["done", "cancelled", "in_progress"] as const)(
+    "leaves saved queues on a %s task out of the periodic resume sweep",
+    async (issueStatus) => {
+      const { companyId, agentId, issueId, runId } = await seedRunFixture({ runtimeMode: "legacy", agentStatus: "running" });
+      const heartbeat = heartbeatService(db);
+      const [pending, interruptComment] = await db.insert(issueComments).values([
+        { companyId, issueId, authorUserId: "responsible-user", body: "Saved input" },
+        { companyId, issueId, authorUserId: "responsible-user", body: "Interrupted input" },
+      ]).returning();
+      const [stranded] = await db.insert(agentWakeupRequests).values({ companyId, agentId, source: "automation",
+        reason: "issue_execution_deferred", status: "deferred_issue_execution",
+        requestedByActorType: "user", requestedByActorId: "responsible-user",
+        payload: { issueId, commentId: pending!.id, _paperclipWakeContext: { issueId, wakeReason: "issue_commented", wakeCommentIds: [pending!.id] } },
+      }).returning();
+      await heartbeat.cancelRun(runId, "Operator Stop", { resultJson: {
+        executionCancellation: { state: "acknowledged" },
+        executionRecovery: { kind: "interrupted", providerStopped: true, sessionPreserved: true, actionOutcomes: "settled" },
+      } });
+      const [interrupt] = await db.insert(agentWakeupRequests).values({ companyId, agentId, source: "automation",
+        reason: "issue_commented", status: "deferred_issue_execution",
+        requestedByActorType: "user", requestedByActorId: "responsible-user",
+        payload: { issueId, commentId: interruptComment!.id, queuedCommentInterrupt: { actorId: "responsible-user" },
+          _paperclipWakeContext: { issueId, wakeReason: "issue_commented", wakeCommentIds: [interruptComment!.id] } },
+      }).returning();
+      await db.update(issues).set({ status: issueStatus }).where(eq(issues.id, issueId));
+      const stale = new Date(Date.now() - 60 * 60_000);
+      await db.update(agentWakeupRequests).set({ updatedAt: stale })
+        .where(inArray(agentWakeupRequests.id, [stranded!.id, interrupt!.id]));
+
+      await heartbeat.resumeQueuedRuns();
+      await heartbeat.resumeQueuedRuns();
+
+      const rows = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId));
+      const strandedAfter = rows.find((row) => row.id === stranded!.id)!;
+      const guardSkips = rows.filter((row) => row.reason === "issue_state_guard_mismatch");
+      if (issueStatus === "in_progress") {
+        // The open task is still swept: the interrupt delivers and adopts the saved queue.
+        expect(strandedAfter.updatedAt.getTime()).toBeGreaterThan(stale.getTime());
+        expect(rows.find((row) => row.id === interrupt!.id)?.status).not.toBe("deferred_issue_execution");
+      } else {
+        expect(strandedAfter).toMatchObject({ status: "deferred_issue_execution", updatedAt: stale });
+        expect(rows.find((row) => row.id === interrupt!.id)).toMatchObject({ status: "deferred_issue_execution", updatedAt: stale });
+        expect(guardSkips).toHaveLength(0);
+      }
+    },
+  );
+
   it.each(["dedicated deferred donor", "non-coalescing recipient", "persistent agent conversation"] as const)(
     "does not adopt unrelated queued comments for a %s after Stop",
     async (direction) => {
